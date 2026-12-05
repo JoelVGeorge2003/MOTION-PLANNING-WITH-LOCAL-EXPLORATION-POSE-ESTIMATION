@@ -1,45 +1,5 @@
 #!/usr/bin/env python3
-"""j_yolo_test_8.py - YOLO11n alone names every vehicle in the camera picture: its TYPE and its COLOUR.  You drive the Jackal (teleop),
-this file never commands the robot.
 
-    source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
-    python3 j_yolo_test_8.py --ns /j100_0000 --show                       # live: window + /yolo/annotated_image
-    python3 j_yolo_test_8.py --ns /j100_0000 --show --colour yellow --type car     # ... and mark the matches in green
-    python3 j_yolo_test_8.py --source some_photo.jpg                      # no robot / no ROS: one image, result saved next to it
-    python3 j_yolo_test_8.py --source 0                                   # a webcam;  --source clip.mp4 for a video
-
-On a box:   yellow car 87%          type = the YOLO11n class (car / truck / bus / motorcycle) and its score
-            colour 62%              colour = CIELAB share of the vehicle body (j_rear_test_8.py's name_colour)
-YOLO11n is trained on COCO, so its "type" is the COCO vehicle class.  It cannot tell a sedan from an SUV or a sports car - for that use
-jackal_car_identify.py (CLIP type).  The model runs on OpenVINO: --weights yolo11n.pt is exported once next to itself (needs ultralytics).
-Needs j_rear_test_8.py in the same folder (detector wrapper and colour naming are taken from it).
-
-EXPLORE AND LOCATE (the Jackal drives itself - no teleop):
-    python3 j_yolo_test_8.py --ns /j100_0000 --explore --colour yellow --show                 # frontier exploration until a yellow car is found
-    python3 j_yolo_test_8.py --explore --colour red --type car --area-radius 12 --show        # only look within 12 m of where it starts
-    python3 j_yolo_test_8.py --explore --colour yellow --no-move --show                       # dry run: the plan is shown, the robot stays
-The default search is a basic GRID SEARCH (--search grid): a 30 x 30 m square round the start (--grid-half 15, or --area-radius for a circle) is cut into
-5 m cells (--grid-cell), and the robot visits the cell centres in lawnmower order (A* on the depth-camera obstacle map, depth steering round new
-obstacles), turning 360 deg to look round in each cell; a cell it cannot reach is skipped; when every cell is done: NOT_FOUND.  The search is published
-for MATLAB (CSV files in --search-out, read by view_search.m; ROS 2 topics /search/grid /search/trace /search/route, read by view_search_ros.m) and for
-RViz.  --search frontier is the earlier method: the robot picks a FRONTIER (known free floor next to unknown space), plans A* to it, drives there, turns 360 deg
-to look round (--no-scout-turn: goes leg to leg without turning) and repeats - the camera runs YOLO11n + the colour test all the time, also while
-driving.  The moment the same vehicle matches the colour in --find-frames (3) consecutive frames the robot stops and scores the picture (whole car in
-frame, seen from the side = good).  A poor view starts NEXT BEST VIEW: the robot drives to a viewpoint on a ring round the car (the car's axis comes from
-the depth side face), looks again, and repeats up to --max-views (3) times or until a view reaches --view-gain (0.75).  Then it prints
-    *** FOUND colour=yellow range_m=4.3 bearing_deg=-12.0 car_xy=(7.2, -1.9) car_axis_deg=91.3 view_quality=0.88 whole_car=True views=2 robot_xy=(...)
-(odom frame, metres), saves the best picture (--best-view-image, default ~/jackal_sim/best_view.jpg) and the run ends (RESULT: ...).  --no-best-view
-reports the first sighting as before.
-CFV (the car-orientation network, loaded in the background at start) reads the FRAME THAT COMPLETES THE COLOUR LOCK at once (the first
-frame with --find-frames 1) and, after the best view, the best picture again: car_view (which side of the car
-is seen: front / left side / rear-left ...), rear_side_image (left / right) and, with the depth of that frame, facing_deg (the way the car faces, odom
-frame) and rear_xy (the rear bumper).  --no-side skips it.  The result also has yolo_class (car / bus / truck / motorcycle: all YOLO11n knows) and body_style_guess (sedan / SUV / hatchback / van / ... guessed from
-the depth-measured length and height of the whole car, length_m / height_m).  Depth also steers the drive round new obstacles (--avoid-dist).
-Covered ground is not gone over again: goals only go to frontiers with unseen floor behind them, a second look-round beside an earlier one is skipped, and
-when no uncovered frontier is left the run ends with NOT_FOUND (--allow-revisit keeps wandering).  RViz: rviz2 -d jackal_explore.rviz  (topics /explore/map
-= explored map, /explore/markers = frontiers, goal, path, where the robot has looked round, the car; /explore/path; --no-rviz turns it off).  NOT_FOUND = the area (--area-radius) or the time (--max-explore-s) is used up.  The engine is j_rear_test_8.py
-(its --find-only mode), so obstacle handling, speed limits and the slow-Gazebo timing fixes are the same.  Odometry + depth + cmd_vel only: no Nav2.
-"""
 import argparse
 import os
 import sys

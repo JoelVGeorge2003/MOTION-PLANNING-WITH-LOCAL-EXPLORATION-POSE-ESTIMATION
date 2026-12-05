@@ -17,9 +17,7 @@ search the area  ->  find the described car  ->  read its orientation (CFV)
 |---|---|
 | `j_rear_test_8.py` | The whole mission in one file: detector, colour and type check, CFV, depth car pose, grid search, A*, rear check, RViz and MATLAB publishers, ROS 2 node. |
 | `j_yolo_test_8.py` | Thin front end: YOLO11n viewer (type and colour of every vehicle) and `--explore` find-only search. With `--go-rear` it hands over to the full rear approach. Needs `j_rear_test_8.py` in the same folder. |
-| `view_search.m`, `view_search_ros.m` | MATLAB viewers for the grid search (from CSV files, or live from ROS 2 topics). |
-| `jackal_explore.rviz` | RViz layout: search grid, trace, route, car box, path. |
-| `tests/` | Unit tests and the simulator. |
+
 
 ## Setup
 
@@ -164,31 +162,12 @@ Run the mission from the folder that holds the scripts:
 cd ~/jackal_sim/scripts
 source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
 
-# Preview: finds the car and PRINTS / DRAWS the plan. The robot never moves.
-python3 j_rear_test_8.py --ns /j100_0000 --colour gray --show
-
 # The real run: search, find, check, drive to the rear, reverse, done.
 python3 j_rear_test_8.py --ns /j100_0000 --colour gray --execute --show --speed 1
 
-# With a car type as well (sedan, suv, coupe, hatchback, 'pickup truck', van)
-python3 j_rear_test_8.py --ns /j100_0000 --colour yellow --car-type sedan --execute --show
-
-# Find only: stops at the first confirmed car and prints type, colour, orientation, rear position
-python3 j_yolo_test_8.py --ns /j100_0000 --explore --colour gray --show
-
-# The same search, then the rear approach
-python3 j_yolo_test_8.py --ns /j100_0000 --explore --go-rear --colour gray --show
-
-# YOLO viewer only, you drive with teleop
-python3 j_yolo_test_8.py --ns /j100_0000 --show --colour gray --type car
 ```
 
-Earlier baselines from this project, run the same way:
 
-```bash
-python -u ~/Downloads/cv_detection.py --execute --speed 0.05 --cfv-confidence 0.70 --confirm-frames 1 --front-axis-deg -90
-python3 test1.py --target "blue sedan" --ns /j100_0000 --execute --max-linear 0.3 --cfv-confidence 0.70
-```
 
 `--car-type` (rear script) takes `sedan`, `suv`, `coupe`, `hatchback`, `pickup truck`, `van`. YOLO11n only knows the COCO classes (`car`, `truck`, `bus`, `motorcycle`), so the `--type` flag of `j_yolo_test_8.py` takes those only.
 
@@ -238,14 +217,7 @@ ROS 2 topics:
 
 RViz: `rviz2 -d jackal_explore.rviz` (fixed frame `odom`, or your `--map-frame`).
 
-MATLAB: the search is written as CSV files into `--search-out`. `view_search.m` plots them; `view_search_ros.m` follows the ROS 2 topics live.
 
-## Tests
-
-```bash
-python3 -m pytest -q tests
-python3 tests/run_rear_sim.py --stats 12 --first 0 --visible-ok --res 1 --wrong-cfv 0.08
-```
 
 The simulator is a 2-D parking lot with a depth stub and a CFV stub. `--wrong-cfv P` makes a fraction `P` of the CFV answers wrong, to measure the rear check. With the default 8 % error the rear approach reached 12 of 12 runs. With 25 % wrong answers, 10 of 12 with the check against 8 of 12 without it.
 

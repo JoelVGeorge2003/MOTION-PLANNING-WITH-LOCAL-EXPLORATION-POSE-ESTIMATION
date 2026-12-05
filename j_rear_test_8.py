@@ -1,57 +1,5 @@
 #!/usr/bin/env python3
-"""j_rear_test_8.py - ONE file: find the described car, read its orientation with CFV, A* to its rear and align there.
 
-    source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
-    pip install openvino                                                 # once (ultralytics, open_clip, torch, CFV are already in the venv)
-    python3 j_rear_test_8.py --selftest                               # no robot: OpenVINO decode, colour, A*
-    python3 j_rear_test_8.py --ns /j100_0000 --colour yellow --car-type sedan --show                 # PREVIEW: never moves the robot
-    python3 j_rear_test_8.py --ns /j100_0000 --colour yellow --car-type sedan --execute --show       # the real run
-    python3 j_rear_test_8.py --colour red --car-type suv --ov-device GPU --scout-speed 0.35 --move-m 6 --execute --show
-
-Structure (one pass through the state machine):
-  explore -> identify -> orientation -> plan -> (next best view when the picture is not good enough)
-
-Version 8: after the robot has reached the rear and is aligned it reverses --backup-distance 0.5 m straight back (away from the car, heading held), then the run is DONE
-(ARRIVED reports the distance behind the bumper after the reverse).
-
-Version 7 (car box in RViz): once CFV (which end is the rear) and depth (where the block is) have fixed the car, the car block is drawn in RViz and kept
-there: topic /explore/markers, namespaces car_box (translucent box), car_box_outline (floor outline), car_box_keepout (the A* keep-out round it), car_rear_edge +
-car_rear_arrow (the rear end, red), car_rear_goal (final goal behind the bumper), car_box_label. These markers have no lifetime, so the box is still on screen at
-the rear. The block is NOT re-estimated while driving (--no-keep-box lets the closer views move it again); only a rear check that says "front" swaps the rear end.
-
-Version 6 (rear check): the robot first goes to a look-from point --check-dist 3.0 m behind the chosen end, reads that end with CFV (front/rear probability mass,
---check-frames 3, --check-margin 0.2) and only then drives the last metres. If CFV says that end is the FRONT the rear is the opposite end of the SAME block
-(one flip, then it goes). A blocked look-from point is shortened by 1 m steps, then skipped. --no-rear-check switches the check off.
-The search itself is a basic grid search (--explore grid, default); frontier exploration stays as --explore frontier. --no-rear-check switches the check off.
-  1 EXPLORE  frontier-based: the robot picks a FRONTIER (known free floor next to unknown space, about --explore-step 4 m away, not near a place it
-             has already been), plans A* to it and follows that path until the car shows up.  The camera looks all the time, also while driving.
-             Between legs it turns 360 deg once (SCOUT, --scout-speed); --no-scout-turn drops the turn and goes from leg to leg without stopping.
-             No frontier reachable -> a random known-free spot (--explore random uses only that); nothing at all -> --move-m straight on
-             (--explore linear --max-scouts 2 is the old scout / 6 m / scout).  A blocked drive is given up (the obstacle is marked) and the
-             robot looks round from where it stands.  --max-scouts (8, or 30 with --no-scout-turn) or --max-explore-s (1800 s) -> NOT_FOUND.
-  2 IDENTIFY the OpenVINO detector (YOLO11) finds car boxes; the body of a box must be the asked COLOUR (CIELAB blob test) and its CLIP type the
-             asked TYPE.  ONE matching frame is enough to stop (the frame is kept: ONESHOT).  Colour goes first and is cheap: the moment a fresh
-             track matches it the robot is held (--hold-s) while CLIP judges the type of that same frame, then CFV runs on it.  The CFV network is
-             loaded in a background thread at start (--cfv-preload), so the first match never waits for it.  A colour match that is too small for
-             CLIP (< --type-min-px) becomes a lead: the next exploration drive heads that way until the car is big enough to be typed.
-  3 ORIENT   the colour + type lock STOPS the robot.  CFV (cv_detection's test: original + mirror image, score >= --cfv-confidence) runs on that
-             frame; if it cannot name the rear side the robot stays stopped and the next matching frame gets its own CFV try (--orient-tries 4).
-             The FIRST frame that names the side is the one used: the depth of that same frame + the odometry of that instant give the car pose.
-  4 PLAN     A* around the (inflated) car and every obstacle the depth camera has seen, to a goal --rear-clearance (1 m) behind the rear bumper,
-             drive it, turn to face the rear (the plan is watched while driving: the car must keep matching, the pose is refined as it gets closer).
-  5 NBV      next best view.  The frame is not enough when the car is cut by the picture edge, or the orientation is still not locked after the
-             --orient-tries frames (head-on / tail-on, low score), or the depth cannot give the car pose.  The car has matched in each of those
-             frames (or VERIFY agreed on a cut car), so a false alarm does not cost a drive.  The robot then looks for the viewpoint that shows the whole car from its side: candidates on rings round the car (radius so that the
-             whole car fits the picture, at least --look-dist), scored by how broadside they see it (the CFV view label says where the axis is),
-             how new the angle is, how short the A* path is and whether the place is known free floor; the best one is driven to, the robot faces
-             the car and colour, type and orientation are read again.  Up to --max-views (3) viewpoints, then the car is rejected.  --no-nbv = the
-             old blind side-step (--max-repos).
-The older staged flow (when the one-frame plan is not possible) is: CENTER / APPROACH (face the car, drive to --look-dist, back off if the box does
-not fit) -> VERIFY (the next frames must agree, a false alarm is dropped and the search goes on) -> CFV (several frames agree on the side) -> DEPTH
-(3 frames, median, RANSAC side face: position, length, which end is the rear) -> A*.  Without --execute the plan is only printed and drawn (PREVIEW).
-No Gazebo ground truth is used.  The robot only moves with --execute; q in the window or Ctrl+C stops it.
-Topics: /live/annotated_image (what you see in --show).
-"""
 import argparse
 import heapq
 import math
@@ -120,9 +68,7 @@ def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
-# =====================================================================================================================
 # the words: colour and car type
-# =====================================================================================================================
 COLOR_ALIASES = {
     'yellow': 'yellow',
     'gold': 'yellow',
@@ -358,9 +304,7 @@ class ColourSpec:
         return float(min(q, 5.0))
 
 
-# =====================================================================================================================
 # detector: YOLO11 on OpenVINO (live_car_view.py)
-# =====================================================================================================================
 def parse_size(v):
     """'640' -> (640, 640); '480x640' -> (480, 640) (height x width, multiples of 32)."""
     h, _, w = str(v).lower().partition('x')
@@ -467,9 +411,7 @@ class OVYolo:
         return self.postprocess(raw, r, pad, bgr.shape)
 
 
-# =====================================================================================================================
 # car type: CLIP zero-shot, image encoder on OpenVINO (live_car_view.py)
-# =====================================================================================================================
 class CarType:
     FALLBACKS = [('MobileCLIP-S1', 'datacompdr'), ('ViT-B-32', 'laion2b_s34b_b79k')]
 
@@ -542,9 +484,7 @@ class CarType:
         return p.numpy()
 
 
-# =====================================================================================================================
 # tracking (live_car_view.py): ids + light box smoothing; `fresh` = detected in THIS frame
-# =====================================================================================================================
 def iou(a, b):
     x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
     inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
@@ -609,9 +549,7 @@ class Tracker:
         return [t for t in self.tracks if t.confirmed and (t.fresh or now - t.t_seen <= self.coast)]
 
 
-# =====================================================================================================================
 # images and depth
-# =====================================================================================================================
 def decode_image(msg):
     enc = msg.encoding
     ch = 3 if enc in ('rgb8', 'bgr8') else 4 if enc in ('rgba8', 'bgra8') else 1
@@ -683,9 +621,7 @@ def intrinsics_for(info, hfov_deg, dw, dh):
     return None
 
 
-# =====================================================================================================================
 # CFV orientation (cv_detection.py): the IMAGE side the car's rear is on
-# =====================================================================================================================
 VIEWS = ['front', 'front-left', 'left side', 'rear-left', 'rear', 'rear-right', 'right side', 'front-right']
 FLIP_INDEX = [0, 7, 6, 5, 4, 3, 2, 1]
 
@@ -732,7 +668,6 @@ class OVCFV:
 
 
 def load_cfv(log=print, backend='openvino', device='CPU'):
-    """ConvNeXt-small multi-task CFV model (same loading as cv_detection.py), run by OpenVINO next to the YOLO detector (torch is the fallback)."""
     import torch
     from huggingface_hub import hf_hub_download
     sys.path.insert(0, str(Path.home() / 'jackal_sim/cfv/car-orientation'))
@@ -752,8 +687,6 @@ def load_cfv(log=print, backend='openvino', device='CPU'):
 
 
 def interpret_view(i, j, score, mirror_score, threshold):
-    """-> (status, explanation, rear_side).  User calibration: the MIRROR class maps to the ORIGINAL camera image direction
-    (mirror right -> rear on image LEFT, mirror left -> rear on image RIGHT); this is deliberately not a generic conversion."""
     if not all(math.isfinite(v) for v in (score, mirror_score)):
         return 'UNCERTAIN', 'Invalid model scores', None
     if min(score, mirror_score) < threshold:
@@ -770,10 +703,6 @@ def interpret_view(i, j, score, mirror_score, threshold):
 
 
 def side_from_probs(p0, p1, threshold, margin):
-    """Soft CFV decision.  Original and mirror class probabilities are merged (class i of the original = class FLIP_INDEX[i] of the mirror),
-    then summed per rear side with the same mapping as interpret_view: the side needs `threshold` of the probability mass and must lead the
-    other side by `margin`.  No single view has to be confident, and the original and mirror need not pick the same class.
-    -> (status, explanation, side)."""
     comb = [0.5 * (float(p0[i]) + float(p1[FLIP_INDEX[i]])) for i in range(len(VIEWS))]
     left = sum(comb[i] for i in range(len(VIEWS)) if FLIP_INDEX[i] in (5, 6, 7))
     right = sum(comb[i] for i in range(len(VIEWS)) if FLIP_INDEX[i] in (1, 2, 3))
@@ -787,8 +716,6 @@ def side_from_probs(p0, p1, threshold, margin):
 
 
 def cfv_info(cfv, frame, bbox, threshold, margin=0.15):
-    """CFV on the YOLO box of ONE frame -> dict(view, score, mirror_view, mirror_score, left, right, side, status, text) or None for a bad crop.
-    Works on a partly visible car too (the crop is what YOLO boxed)."""
     import torch
     height, width = frame.shape[:2]
     x1, y1, x2, y2 = map(int, bbox)
@@ -828,11 +755,6 @@ def orient_label(info):
     return f"facing {info['view']} {info['score'] * 100:.0f}% | {rear}"
 
 
-# =====================================================================================================================
-# depth-camera car localisation + A* rear approach (cv_detection.py; no Gazebo ground truth)
-#   the depth image inside the YOLO box -> top-down points -> RANSAC line = the car's long side -> position, orientation, length;
-#   the end of that side on the CFV image side is the rear; A* plans around the inflated car box to REAR_CLEARANCE behind the bumper.
-# =====================================================================================================================
 CAMERA_X = .2106           # camera mount in base_link, forward (m)
 CAMERA_Y = .0175           # camera mount in base_link, left (m)
 CAR_LENGTH = 4.5           # nominal; used for plausibility bounds only
@@ -899,9 +821,6 @@ def fit_line(pts):
 
 
 def estimate_car_from_depth(depth, box, intr, rear_image_side, truncated=(False, False), rear_hint=None):
-    """depth: HxW metres (NaN = invalid). box: car bbox in DEPTH pixel coords. intr: (fx, fy, cx, cy). rear_image_side: 'left' | 'right'
-    from CFV.  truncated = (image-left end, image-right end) of the box is cut off by the picture edge (a partly visible car): the visible
-    rear_hint = a known rear direction (robot-frame angle, rad) used INSTEAD of the image side (a re-estimate while driving: the image side changes with the view); the visible side face may then be short, and the cut end is extended to the nominal car length.  Returns a dict; everything is in base_link (x forward, y left) at the moment the depth frame was taken."""
     fx, fy, cx, cy = intr
     h, w = depth.shape
     x1, y1 = max(0, int(box[0])), max(0, int(box[1]))
@@ -1096,8 +1015,6 @@ def plan_astar(start, goal, car, extra=None):
 
 
 class ObstacleGrid:
-    """What the depth camera has seen at robot height (a band of rows just above the horizon: no floor), kept in the odom frame.  A cell is an
-    obstacle after `min_hits` hits; it is inflated by the robot radius.  Used by A* so the way to the car avoids walls and other cars."""
 
     def __init__(self, res=0.15, size=100.0, radius=0.45, min_hits=2, max_range=7.0):
         self.res, self.n, self.half = res, int(size / res), size / 2.0
@@ -1137,8 +1054,6 @@ class ObstacleGrid:
         self.dirty = True
 
     def see(self, depth, intr, pose, free_nohit=4.0, max_range=6.0, step=4):
-        """Coverage: mark the cells along every `step`-th image column as looked-at, up to the nearest return (or `free_nohit` m when the column
-        has no return at all).  Same band of rows as `add`.  The result is what `frontiers` needs: known free space next to unknown space."""
         fx, fy, cx, cy = intr
         h, w = depth.shape
         band = depth[max(0, int(cy - 0.16 * h)):max(1, int(cy - 0.02 * h) + 1), :]
@@ -1178,7 +1093,6 @@ class ObstacleGrid:
         return bool(0 <= i < self.n and 0 <= j < self.n and self.seen[j, i])
 
     def frontiers(self, x, y, window=15.0, min_cells=4, near=1.2):
-        """Frontier clusters around (x, y): known free cells (looked at, no hit, outside the inflated obstacles) with an unknown 4-neighbour.
         Returns [(fx, fy, n_cells)] with the cell nearest each cluster's centre as the representative point; clusters closer than `near` m are dropped."""
         self.blocked(x, y)                                           # refresh the inflated map
         ci, cj = self._cell(x, y)
@@ -1265,10 +1179,6 @@ class ObstacleGrid:
 
 
 class GridSearch:
-    """A basic grid search: a square (or circular, --area-radius) area round the start is cut into square cells of `cell` m, and the robot visits the
-    cell centres in lawnmower (boustrophedon) order, one look-round per cell, starting at the corner nearest to it.  ROS-free.
-    State of a cell (the numbers are what the CSV files / the /search/grid topic carry): 0 not visited yet, 1 current target, 2 visited,
-    3 blocked / unreachable, 4 outside the search circle."""
     FREE, TARGET, VISITED, BLOCKED, OUTSIDE = 0, 1, 2, 3, 4
 
     def __init__(self, cx, cy, half, cell, radius=0.0, start=None):
@@ -1328,9 +1238,6 @@ class GridSearch:
 
 
 def search_files(snap, folder):
-    """Write what MATLAB reads (plain CSV, atomically, so a reader never sees half a file):
-    grid.csv  matrix of cell states, row 1 = lowest y (use  imagesc(x, y, G); axis xy)   axes.csv  row 1 = x of the cell columns, row 2 = y of the cell rows
-    trace.csv t,x,y,yaw of the robot   route.csv  x,y of the cells still to visit, in order   status.csv  one row (see its header)   state.txt  the mission state"""
     d = Path(folder)
     d.mkdir(parents=True, exist_ok=True)
 
@@ -1450,9 +1357,7 @@ def save_debug_plot(filename, robot_pose, car, goal, bumper, path, points_robot,
     log(f'Debug top-down plot written to {filename}')
 
 
-# =====================================================================================================================
 # vision: detector + tracker + colour + type (+ CFV) -> the tracks the mission reads
-# =====================================================================================================================
 class Vision:
     def __init__(self, a, det, typer, cfv, spec, car_type, log=print):
         self.a, self.det, self.typer, self.cfv, self.spec, self.log = a, det, typer, cfv, spec, log
@@ -1573,7 +1478,6 @@ class Vision:
         return lines, side
 
 
-# =====================================================================================================================
 # the mission: SCOUT 360 -> (6 m straight -> SCOUT 360) -> CENTER / APPROACH -> VERIFY -> CFV -> DEPTH -> PLAN -> NAV
 # ROS-free: a ROS node (below) or the simulator feeds on_odom / on_depth / on_info / on_frame and calls tick() for the velocity.
 # =====================================================================================================================

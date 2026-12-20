@@ -1,5 +1,7 @@
 # Jackal text-guided car search (ROS 2 Jazzy + Gazebo)
 
+Demo video:  https://youtu.be/Yq24T909zCo
+
 Say `--target "yellow sports car"`. The Jackal spins, explores frontier by frontier using depth + camera, finds a
 car that looks like the description, verifies which end is the rear (CFV), estimates the car pose from depth
 (RANSAC on the side face), plans an A* path to a point behind the rear bumper, drives there, aligns and stops.

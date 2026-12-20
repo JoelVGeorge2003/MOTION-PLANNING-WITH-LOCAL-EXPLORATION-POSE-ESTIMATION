@@ -1,12 +1,11 @@
 # Jackal text-guided car search (ROS 2 Jazzy + Gazebo)
 
 Demo video:  https://youtu.be/Yq24T909zCo
-# j_all_test_16.py
+# j_all_test.py
 
 One file for the Clearpath Jackal j100 (ROS 2 Jazzy, Gazebo, namespace `/j100_0000`):
 explore the area, find a car by colour (and type), drive to its **rear**, and read its **number plate**, live.
 
-Version 16 = v12 + the plate fallback (v15) + live number identification (v16).
 
 ## What it does
 
@@ -23,29 +22,23 @@ Version 16 = v12 + the plate fallback (v15) + live number identification (v16).
 source /opt/ros/jazzy/setup.bash
 source ~/jackal_sim/smolvlm_venv/bin/activate
 pip install open-image-models onnxruntime fast-plate-ocr      # the plate packages, once
-python3 j_all_test_16.py --selftest                           # no robot needed; prints "selftest PASSED"
+python3 j_all_test.py --selftest                           # no robot needed; prints "selftest PASSED"
 ```
 
 ## Run
 
 Full run: explore, car, rear, plate.
 ```bash
-python3 j_all_test_16.py --ns /j100_0000 --explore --go-rear --colour yellow --show --no-plate-stop --plate-scope car --plate-first-views here,back,close
+python3 j_all_test.py --ns /j100_0000 --explore --go-rear --colour navy --show --no-plate-stop --plate-scope car --plate-first-views here,back,close
 ```
 `--no-plate-stop --plate-scope car` is needed for the rear drive. Without them, the first readable plate, even on another car, ends the run as `PLATE_READ` before the rear.
 
 Only locate the car and read the first plate, then stop:
 ```bash
-python3 j_all_test_16.py --ns /j100_0000 --explore --colour yellow --show
+python3 j_all_test.py --ns /j100_0000 --explore --colour yellow --show
 ```
 
-Other modes:
-```bash
-python3 j_all_test_16.py --ns /j100_0000 --explore --colour yellow --no-move --show   # dry run, the robot is never commanded
-python3 j_all_test_16.py --ns /j100_0000 --show --colour yellow --type car            # teleop viewer: you drive, the robot is never commanded
-python3 j_all_test_16.py --source photo.jpg                                           # no ROS: one picture, video or camera index
-python3 j_all_test_16.py rear --colour yellow --car-type sedan --execute --show --no-plate-stop --plate-scope car   # engine command line
-```
+
 
 ## Watching it
 

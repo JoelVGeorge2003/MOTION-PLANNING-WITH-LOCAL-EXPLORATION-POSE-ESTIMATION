@@ -1,175 +1,4 @@
 #!/usr/bin/env python3
-"""j_all_test_16.py - ONE file: local exploration + car search + rear approach + number plate identification for the Clearpath Jackal j100 (ROS 2 Jazzy, Gazebo).
-
-    source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
-    pip install open-image-models onnxruntime fast-plate-ocr                 # the plate packages (small, CPU only)
-
-THE LOCAL EXPLORATION (the Jackal drives itself; the plate OCR switches on the moment a car of the asked colour is recognised, the plate text is drawn with a
-bounding box in the camera picture and the robot STOPS once the number is identified - outcome PLATE_READ):
-    python3 j_all_test_16.py --explore --colour yellow --show                        # grid search of the area, stops at the car whose plate it has read
-    python3 j_all_test_16.py --explore --colour red --type car --area-radius 12 --show
-    python3 j_all_test_16.py --explore --colour yellow --go-rear --show              # full run: explore -> the car -> its rear -> plate reading from behind
-    python3 j_all_test_16.py --explore --colour yellow --no-plate-stop --show        # keep locating, only report the plate in the FOUND line
-    python3 j_all_test_16.py --explore --colour yellow --no-move --show              # dry run: the robot is never commanded
-YOU DRIVE (teleop): the same picture with vehicle type + colour and the plates, the robot is never commanded:
-    python3 j_all_test_16.py --ns /j100_0000 --show [--colour yellow --type car]     # live; /yolo/annotated_image;  --no-plate = without plates
-    python3 j_all_test_16.py --source photo.jpg                                      # no ROS: one picture / video / camera index
-THE ENGINE CLI (every option of the former j_rear_test_16.py, e.g. the colour + CLIP car type + CFV + A* run):
-    python3 j_all_test_16.py rear --colour yellow --car-type sedan --execute --show
-    python3 j_all_test_16.py --selftest | --plate-selftest
-
-Parts, in this order: (1) the engine (former j_rear_test_16.py: vision, CFV, CLIP type, frontier / grid exploration, A*, rear approach, plate engine + plate
-viewer, ROS node); (2) the viewer + --explore front end (former j_yolo_test_16.py).  The two parts that used to import each other are now one module.
-
-================================  PART 1 - THE ENGINE (former j_rear_test_16.py)  ================================
-j_all_test_16 rear - ONE file: find the described car, read its orientation with CFV, A* to its rear and align there.
-
-    source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
-    pip install openvino                                                 # once (ultralytics, open_clip, torch, CFV are already in the venv)
-    python3 j_all_test_16 rear --selftest                               # no robot: OpenVINO decode, colour, A*
-    python3 j_all_test_16 rear --ns /j100_0000 --colour yellow --car-type sedan --show                 # PREVIEW: never moves the robot
-    python3 j_all_test_16 rear --ns /j100_0000 --colour yellow --car-type sedan --execute --show       # the real run
-    python3 j_all_test_16 rear --colour red --car-type suv --ov-device GPU --scout-speed 0.35 --move-m 6 --execute --show
-    python3 j_all_test_16 rear --plate-selftest                         # no robot: plate detector + OCR on a synthetic plate
-
-Structure (one pass through the state machine):
-  explore -> identify -> orientation -> plan -> (next best view when the picture is not good enough)
-
-Version 16 (live number identification): the same live plate reader as the teleop viewer (PlateViewer) now runs in the mission too.  Every plate in the camera picture is detected
-about every --plate-live-period 0.25 s and read all the time in a background thread; /live/annotated_image (and /yolo/annotated_image, --show) shows each plate box with the number
-read so far ("ABC123D ?" while unsure, green when --plate-live-confirm 2 reads agree), the crop the OCR reads in the top right corner and a bottom bar; the terminal prints
-"[plate] read ..." and "*** PLATE IDENTIFIED" lines and saves the picture to ~/jackal_sim/plates.  It only DISPLAYS: the mission keeps its own plate rules (--plate-stop, --plate-scope,
-final check, v15 fallback).  --no-plate-live switches it off (saves CPU on a small machine).
-Version 15 (plate fallback; built on v12): when the number plate cannot be read at the rear (plate_status not seen / unreadable / timeout) the robot no longer just reports
-ARRIVED.  At the end it arrived at it first tries the other views of --plate-first-views (default only 'here' = the arrival view; 'here,back,close' adds a small extra
-reverse of --plate-alt-back 0.6 m and a close-up to --plate-alt-close 0.85 m from the bumper).  If the number is still not read, that end is treated as the FRONT: the robot
-drives round the car along its side (A* round the car block), turns to face the opposite end, reverses the usual --backup-distance and reads the plate there with the views of
---plate-views (default 'here,back,close').  The end where the number is read is the rear (ARRIVED: plate_end first / other, rear_flipped_by_plate, plate_tries); when no end gives
-a number the run still ends ARRIVED with plate_both_ends_failed.  --no-plate-fallback = the v12 ending, --no-plate-other-end = other views only, never the opposite end.
-Needs the run to reach the rear: with v12 use --go-rear --no-plate-stop --plate-scope car.
-
-Version 12: the plate OCR is ALWAYS ON and ANY plate counts (--plate-scope any, default).  From the first camera frame every plate in the picture is boxed; the moment a
-readable plate is in the picture (any car, or none in view of the colour test) the robot STOPS and reads the number for up to --plate-try-s 5 s; identified -> the run ends
-PLATE_READ with the number; not readable in 5 s -> it goes on with the rest of the path and stops again for the next NEW readable plate once it has moved
---plate-rehold-m 1.5 m (at most --plate-holds 3 stops per run).  --plate-scope car = v11 behaviour (only a plate on a car of the asked colour AND type is read).
-
-Version 11: the plate identification (fast-plate-ocr, a 3 MB plate-only OCR, with contrast enhancement of every crop) is part of the LOCAL EXPLORATION too:
-while the robot searches (j_all_test_16.py --explore, = --find-only here) the OCR is switched on the moment a car of the asked colour (and type) is recognised, the plate
-text and its bounding box appear in the camera picture and the moment the text is identified the robot STOPS and the run ends PLATE_READ (with the car position
-car_xy when known).  --no-plate-stop = keep exploring / locating and report the plate in the FOUND line.  Default OCR is now fast-plate-ocr (--plate-ocr fast; PaddleOCR-VL
-is --plate-ocr paddle), crops are contrast-enhanced (--plate-enhance on), the plate models are prepared BEFORE the robot moves, headless OpenCV does not crash the window.
-
-Version 10: the plate TEXT identification (OCR) is switched on the moment OpenVINO has recognised a car of the asked COLOUR and TYPE (--plate-start colour, default):
-the models load in the background, the plate detector looks inside the boxes of such cars (at most one detection per --plate-period s) and the best crops are read
-while the robot drives.  The moment the text is identified (--plate-confirm reads, default 1) it is drawn with its bounding box in the camera picture and the ROBOT
-STOPS (outcome PLATE_READ; --no-plate-stop = keep driving to the rear, where a final check follows).  --plate-start rear restores v9 (nothing before the rear).
-Find-only (FOUND) reports the plate reads so far.
-
-Version 9 (number plate): the number check comes LAST: first the car is identified (colour / type) and CFV has given its orientation, then the robot drives to the
-rear; once it is there (and has reversed) it does just the number plate check, locally: the detector
-(open-image-models yolo-v9-t-384-license-plate-end2end, ONNX, CPU) looks at --plate-frames frames, the best crops go to PaddleOCR-VL-1.5 (transformers), two
-agreeing reads stop the OCR.  Nothing of it runs while searching or driving (the models are only LOADED in the background while the robot drives the last
-part, --plate-preload nav|now|arrival).  The result adds plate, plate_status (read / unreadable / not seen / timeout / unavailable), plate_conf, plate_reads,
-plate_box to the ARRIVED line.  If the packages are missing the plate step is skipped and the run ends as before.  --no-plate switches it off;
---plate-selftest checks the detector and the OCR on a synthetic plate (no robot).  Edge: --plate-dtype bf16|fp16, --plate-device, --plate-threads,
---plate-providers CUDAExecutionProvider, --plate-offline (after one online run the models are cached).
-
-Version 8: after the robot has reached the rear and is aligned it reverses --backup-distance 0.5 m straight back (away from the car, heading held), then the run is DONE
-(ARRIVED reports the distance behind the bumper after the reverse).
-
-Version 7 (car box in RViz): once CFV (which end is the rear) and depth (where the block is) have fixed the car, the car block is drawn in RViz and kept
-there: topic /explore/markers, namespaces car_box (translucent box), car_box_outline (floor outline), car_box_keepout (the A* keep-out round it), car_rear_edge +
-car_rear_arrow (the rear end, red), car_rear_goal (final goal behind the bumper), car_box_label. These markers have no lifetime, so the box is still on screen at
-the rear. The block is NOT re-estimated while driving (--no-keep-box lets the closer views move it again); only a rear check that says "front" swaps the rear end.
-
-Version 6 (rear check): the robot first goes to a look-from point --check-dist 3.0 m behind the chosen end, reads that end with CFV (front/rear probability mass,
---check-frames 3, --check-margin 0.2) and only then drives the last metres. If CFV says that end is the FRONT the rear is the opposite end of the SAME block
-(one flip, then it goes). A blocked look-from point is shortened by 1 m steps, then skipped. --no-rear-check switches the check off.
-
-Search: the default is a basic grid search (--explore grid: 5 m cells in a 30 x 30 m square, lawnmower order, each visited cell is looked round once);
-frontier exploration is --explore frontier.
-  1 EXPLORE  grid search by default (see Search above); with --explore frontier: the robot picks a FRONTIER (known free floor next to unknown space,
-             about --explore-step 4 m away, not near a place it has already been), plans A* to it and follows that path until the car shows up.  The camera looks all the time, also while driving.
-             Between legs it turns 360 deg once (SCOUT, --scout-speed); --no-scout-turn drops the turn and goes from leg to leg without stopping.
-             No frontier reachable -> a random known-free spot (--explore random uses only that); nothing at all -> --move-m straight on
-             (--explore linear --max-scouts 2 is the old scout / 6 m / scout).  A blocked drive is given up (the obstacle is marked) and the
-             robot looks round from where it stands.  --max-scouts (8, or 30 with --no-scout-turn) or --max-explore-s (1800 s) -> NOT_FOUND.
-  2 IDENTIFY the OpenVINO detector (YOLO11) finds car boxes; the body of a box must be the asked COLOUR (CIELAB blob test) and its CLIP type the
-             asked TYPE.  ONE matching frame is enough to stop (the frame is kept: ONESHOT).  Colour goes first and is cheap: the moment a fresh
-             track matches it the robot is held (--hold-s) while CLIP judges the type of that same frame, then CFV runs on it.  The CFV network is
-             loaded in a background thread at start (--cfv-preload), so the first match never waits for it.  A colour match that is too small for
-             CLIP (< --type-min-px) becomes a lead: the next exploration drive heads that way until the car is big enough to be typed.
-  3 ORIENT   the colour + type lock STOPS the robot.  CFV (cv_detection's test: original + mirror image, score >= --cfv-confidence) runs on that
-             frame; if it cannot name the rear side the robot stays stopped and the next matching frame gets its own CFV try (--orient-tries 4).
-             The FIRST frame that names the side is the one used: the depth of that same frame + the odometry of that instant give the car pose.
-  4 PLAN     A* around the (inflated) car and every obstacle the depth camera has seen, first to a look-from point --check-dist (3 m) behind the chosen end
-             (CHECK: CFV must call that end the rear, else the opposite end of the same block), then to a goal --rear-clearance (1 m) behind the rear
-             bumper, turn to face the rear, reverse --backup-distance (0.5 m), then 6 PLATE: detect and read the number plate (v9), DONE.
-             The car box stays fixed (and is drawn in RViz) while driving.
-  5 NBV      next best view.  The frame is not enough when the car is cut by the picture edge, or the orientation is still not locked after the
-             --orient-tries frames (head-on / tail-on, low score), or the depth cannot give the car pose.  The car has matched in each of those
-             frames (or VERIFY agreed on a cut car), so a false alarm does not cost a drive.  The robot then looks for the viewpoint that shows the whole car from its side: candidates on rings round the car (radius so that the
-             whole car fits the picture, at least --look-dist), scored by how broadside they see it (the CFV view label says where the axis is),
-             how new the angle is, how short the A* path is and whether the place is known free floor; the best one is driven to, the robot faces
-             the car and colour, type and orientation are read again.  Up to --max-views (3) viewpoints, then the car is rejected.  --no-nbv = the
-             old blind side-step (--max-repos).
-The older staged flow (when the one-frame plan is not possible) is: CENTER / APPROACH (face the car, drive to --look-dist, back off if the box does
-not fit) -> VERIFY (the next frames must agree, a false alarm is dropped and the search goes on) -> CFV (several frames agree on the side) -> DEPTH
-(3 frames, median, RANSAC side face: position, length, which end is the rear) -> A*.  Without --execute the plan is only printed and drawn (PREVIEW).
-No Gazebo ground truth is used.  The robot only moves with --execute; q in the window or Ctrl+C stops it.
-Topics: /live/annotated_image (what you see in --show).
-
-================================  PART 2 - VIEWER AND --explore FRONT END (former j_yolo_test_16.py)  ================================
-j_all_test_16.py - YOLO11n alone names every vehicle in the camera picture: its TYPE and its COLOUR.  You drive the Jackal (teleop),
-this file never commands the robot.
-
-    source /opt/ros/jazzy/setup.bash && source ~/jackal_sim/smolvlm_venv/bin/activate
-    python3 j_all_test_16.py --ns /j100_0000 --show                       # live: window + /yolo/annotated_image
-    python3 j_all_test_16.py --ns /j100_0000 --show --colour yellow --type car     # ... and mark the matches in green
-    python3 j_all_test_16.py --source some_photo.jpg                      # no robot / no ROS: one image, result saved next to it
-    python3 j_all_test_16.py --source 0                                   # a webcam;  --source clip.mp4 for a video
-
-On a box:   yellow car 87%          type = the YOLO11n class (car / truck / bus / motorcycle) and its score
-            colour 62%              colour = CIELAB share of the vehicle body (j_all_test_16 rear's name_colour)
-YOLO11n is trained on COCO, so its "type" is the COCO vehicle class.  It cannot tell a sedan from an SUV or a sports car - for that use
-jackal_car_identify.py (CLIP type).  The model runs on OpenVINO: --weights yolo11n.pt is exported once next to itself (needs ultralytics).
-
-v11 PLATES (teleop / --source mode): number plates are found (open-image-models detector) and read (fast-plate-ocr, 3 MB, contrast-enhanced crops) in the same picture:
-a yellow box with the text so far ('NYC1898 ?') and, when --plate-confirm (2) reads agree, a thick green box with the identified number; the number is also added to the
-label of the vehicle it sits on ('gray car 87% | plate NYC1898'), printed in the terminal and saved as a picture in ~/jackal_sim/plates.  The plate models are prepared before the
-viewer starts (the first run downloads the small OCR model).  --no-plate switches it off; the plate options of j_all_test_16 rear (--plate-ocr paddle, --plate-conf 0.4,
---plate-enhance off ...) are accepted.  Window keys: q quit.  Without the plate packages (pip install open-image-models onnxruntime fast-plate-ocr) the viewer runs as before.
-
-EXPLORE AND LOCATE (the Jackal drives itself - no teleop).  v11: the number plate identification is part of it: the moment a car of the asked colour is
-recognised the plate OCR switches on, the text with its bounding box is drawn in the camera picture and, once the text is identified, the robot STOPS
-(outcome PLATE_READ; --no-plate-stop = keep locating and only report the plate in the FOUND line).  Plate options (--plate-confirm 2, --plate-ocr paddle, ...)
-are passed on to j_all_test_16 rear:
-    python3 j_all_test_16.py --ns /j100_0000 --explore --colour yellow --show                 # frontier exploration until a yellow car is found
-    python3 j_all_test_16.py --explore --colour red --type car --area-radius 12 --show        # only look within 12 m of where it starts
-    python3 j_all_test_16.py --explore --colour yellow --no-move --show                       # dry run: the plan is shown, the robot stays
-The default search is a basic GRID SEARCH (--search grid): a 30 x 30 m square round the start (--grid-half 15, or --area-radius for a circle) is cut into
-5 m cells (--grid-cell), and the robot visits the cell centres in lawnmower order (A* on the depth-camera obstacle map, depth steering round new
-obstacles), turning 360 deg to look round in each cell; a cell it cannot reach is skipped; when every cell is done: NOT_FOUND.  The search is published
-for MATLAB (CSV files in --search-out, read by view_search.m; ROS 2 topics /search/grid /search/trace /search/route, read by view_search_ros.m) and for
-RViz.  --search frontier is the earlier method: the robot picks a FRONTIER (known free floor next to unknown space), plans A* to it, drives there, turns 360 deg
-to look round (--no-scout-turn: goes leg to leg without turning) and repeats - the camera runs YOLO11n + the colour test all the time, also while
-driving.  The moment the same vehicle matches the colour in --find-frames (3) consecutive frames the robot stops and scores the picture (whole car in
-frame, seen from the side = good).  A poor view starts NEXT BEST VIEW: the robot drives to a viewpoint on a ring round the car (the car's axis comes from
-the depth side face), looks again, and repeats up to --max-views (3) times or until a view reaches --view-gain (0.75).  Then it prints
-    *** FOUND colour=yellow range_m=4.3 bearing_deg=-12.0 car_xy=(7.2, -1.9) car_axis_deg=91.3 view_quality=0.88 whole_car=True views=2 robot_xy=(...)
-(odom frame, metres), saves the best picture (--best-view-image, default ~/jackal_sim/best_view.jpg) and the run ends (RESULT: ...).  --no-best-view
-reports the first sighting as before.
-CFV (the car-orientation network, loaded in the background at start) reads the FRAME THAT COMPLETES THE COLOUR LOCK at once (the first
-frame with --find-frames 1) and, after the best view, the best picture again: car_view (which side of the car
-is seen: front / left side / rear-left ...), rear_side_image (left / right) and, with the depth of that frame, facing_deg (the way the car faces, odom
-frame) and rear_xy (the rear bumper).  --no-side skips it.  The result also has yolo_class (car / bus / truck / motorcycle: all YOLO11n knows) and body_style_guess (sedan / SUV / hatchback / van / ... guessed from
-the depth-measured length and height of the whole car, length_m / height_m).  Depth also steers the drive round new obstacles (--avoid-dist).
-Covered ground is not gone over again: goals only go to frontiers with unseen floor behind them, a second look-round beside an earlier one is skipped, and
-when no uncovered frontier is left the run ends with NOT_FOUND (--allow-revisit keeps wandering).  RViz: rviz2 -d jackal_explore.rviz  (topics /explore/map
-= explored map, /explore/markers = frontiers, goal, path, where the robot has looked round, the car; /explore/path; --no-rviz turns it off).  NOT_FOUND = the area (--area-radius) or the time (--max-explore-s) is used up.  The engine is j_all_test_16 rear
-(its --find-only mode), so obstacle handling, speed limits and the slow-Gazebo timing fixes are the same.  Odometry + depth + cmd_vel only: no Nav2.
-
-"""
 import argparse
 import heapq
 import math
@@ -206,8 +35,6 @@ COCO_NAMES = {v: k for k, v in COCO.items()}
 
 
 def size_class(length, height, yolo='car'):
-    """A rough body style from the measured size (m).  YOLO11n only knows car / bus / truck / motorcycle (COCO), so sedan / SUV / ... is a GUESS from the
-    depth-measured length and the box height, valid for a whole car seen from the side.  None = not enough to say."""
     if yolo in ('bus', 'motorcycle'):
         return yolo
     if yolo == 'truck':
@@ -238,9 +65,6 @@ def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
-# =====================================================================================================================
-# the words: colour and car type
-# =====================================================================================================================
 COLOR_ALIASES = {
     'yellow': 'yellow',
     'gold': 'yellow',
@@ -476,9 +300,6 @@ class ColourSpec:
         return float(min(q, 5.0))
 
 
-# =====================================================================================================================
-# detector: YOLO11 on OpenVINO (live_car_view.py)
-# =====================================================================================================================
 def parse_size(v):
     """'640' -> (640, 640); '480x640' -> (480, 640) (height x width, multiples of 32)."""
     h, _, w = str(v).lower().partition('x')
@@ -585,9 +406,6 @@ class OVYolo:
         return self.postprocess(raw, r, pad, bgr.shape)
 
 
-# =====================================================================================================================
-# car type: CLIP zero-shot, image encoder on OpenVINO (live_car_view.py)
-# =====================================================================================================================
 class CarType:
     FALLBACKS = [('MobileCLIP-S1', 'datacompdr'), ('ViT-B-32', 'laion2b_s34b_b79k')]
 
@@ -974,11 +792,9 @@ def orient_label(info):
     return f"facing {info['view']} {info['score'] * 100:.0f}% | {rear}"
 
 
-# =====================================================================================================================
 # depth-camera car localisation + A* rear approach (cv_detection.py; no Gazebo ground truth)
 #   the depth image inside the YOLO box -> top-down points -> RANSAC line = the car's long side -> position, orientation, length;
 #   the end of that side on the CFV image side is the rear; A* plans around the inflated car box to REAR_CLEARANCE behind the bumper.
-# =====================================================================================================================
 CAMERA_X = .2106           # camera mount in base_link, forward (m)
 CAMERA_Y = .0175           # camera mount in base_link, left (m)
 CAR_LENGTH = 4.5           # nominal; used for plausibility bounds only
